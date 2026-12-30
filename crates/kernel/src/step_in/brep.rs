@@ -110,7 +110,7 @@ fn enclosed_apex(surface: &mt::Surface, ring: &mt::Wire, tol: f64) -> Option<mt:
     ((turned.abs() - std::f64::consts::TAU).abs() < 0.1).then_some(apex)
 }
 
-fn reversed_outer(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> bool {
+fn reversed_outer(surface: &mt::Surface, wires: &[mt::Wire], outer: usize, tol: f64) -> bool {
     if let mt::Surface::RevolutedCurve(proc) = surface {
         let rc = proc.entity();
         let curve = rc.entity_curve();
@@ -121,6 +121,28 @@ fn reversed_outer(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> bool {
             return false;
         }
     }
+    let Some(wire) = wires.get(outer) else { return false };
+    let Some((mut area, mut magnitude)) = loop_area(surface, wire, tol) else { return false };
+    // On a plane an opening can be labelled FACE_OUTER_BOUND by mistake.
+    // The enclosing loop has a larger absolute area than any of its holes.
+    // Use its winding, independently of bound order. Never choose by size
+    // on periodic surfaces, where a trim can describe the complement.
+    if matches!(surface, mt::Surface::Plane(_)) {
+        for (i, other) in wires.iter().enumerate() {
+            if i == outer {
+                continue;
+            }
+            let Some((a, m)) = loop_area(surface, other, tol) else { return false };
+            if a.abs() > area.abs() {
+                (area, magnitude) = (a, m);
+            }
+        }
+    }
+    area < -16.0 * f64::EPSILON * magnitude
+}
+
+/// Signed double area in the surface chart and the sum of absolute contributions.
+fn loop_area(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> Option<(f64, f64)> {
     let periods = truck_meshalgo::tessellation::surface_periods(surface);
     let mut first = None::<[f64; 2]>;
     let mut previous = None::<[f64; 2]>;
@@ -132,14 +154,12 @@ fn reversed_outer(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> bool {
             let point = curve.subs(a + (b - a) * f64::from(k) / 8.0);
             let hint = previous.map(|p| (p[0], p[1]));
             let valid = |&(u, v): &(f64, f64)| u.is_finite() && v.is_finite() && surface.subs(u, v).distance(point) <= tol;
-            let Some((u, v)) = truck_meshalgo::tessellation::project_trim_point(surface, point, hint, tol).filter(valid) else {
-                return false;
-            };
+            let (u, v) = truck_meshalgo::tessellation::project_trim_point(surface, point, hint, tol).filter(valid)?;
             // A pole has no unique parameter in its collapsed direction. Its arbitrary
             // search result cannot determine the winding of an outer loop.
             let (du, dv) = (surface.uder(u, v), surface.vder(u, v));
             if du.cross(dv).magnitude2() <= 1e-12 * (du.magnitude2() + dv.magnitude2()).powi(2) {
-                return false;
+                return None;
             }
             let mut p = [u, v];
             let origin = *first.get_or_insert(p);
@@ -156,11 +176,11 @@ fn reversed_outer(surface: &mt::Surface, wire: &mt::Wire, tol: f64) -> bool {
             previous = Some(p);
         }
     }
-    let (Some(first), Some(last)) = (first, previous) else { return false };
+    let (Some(first), Some(last)) = (first, previous) else { return None };
     if periods.iter().enumerate().any(|(d, p)| p.is_some_and(|p| (first[d] - last[d]).abs() > p * 0.5)) {
-        return false;
+        return None;
     }
-    area < -16.0 * f64::EPSILON * magnitude
+    Some((area, magnitude))
 }
 
 impl Builder {
@@ -373,7 +393,7 @@ impl Builder {
         // opposite sense; treating that loop as a hole meshes the rest of the supporting
         // cylinder instead. Match the surface to the outer loop without reversing
         // shared topological edges. Winding loops (bands and pole seams) are left alone.
-        if e.name() != "FACE" && seam.is_empty() && outer.and_then(|i| wires.get(i)).is_some_and(|w| reversed_outer(&surface, w, cx.tol)) {
+        if e.name() != "FACE" && seam.is_empty() && outer.is_some_and(|i| reversed_outer(&surface, &wires, i, cx.tol)) {
             let sid = rid(p.get(2), "face geometry")?;
             let sense = p.get(3).and_then(Param::as_bool).unwrap_or(true);
             surface = guard("step surface orientation", || geom::surface(cx, sid, &extent, &seam, !sense, 0).map_err(crate::KernelError::Failed))

@@ -2168,6 +2168,47 @@ fn shallow_cylinder_patch_at_radius(sense: bool, outer: bool, r: f64) -> String 
 }
 
 #[test]
+fn planar_face_with_a_hole_uses_the_enclosing_loop_for_its_normal() {
+    // A 10 by 10 plate with a 2 by 2 opening. Some writers mark the opening
+    // FACE_OUTER_BOUND even though the two wires have the right windings.
+    for (outside, hole, order, sense) in [
+        ("FACE_BOUND", "FACE_OUTER_BOUND", "#12,#11", "T"),
+        ("FACE_BOUND", "FACE_OUTER_BOUND", "#11,#12", "F"),
+        ("FACE_OUTER_BOUND", "FACE_BOUND", "#12,#11", "F"),
+        ("FACE_OUTER_BOUND", "FACE_BOUND", "#11,#12", "T"),
+    ] {
+        let file = format!(
+            "{HEAD}#1=CARTESIAN_POINT('',(0.,0.,0.));
+#2=CARTESIAN_POINT('',(10.,0.,0.));
+#3=CARTESIAN_POINT('',(10.,10.,0.));
+#4=CARTESIAN_POINT('',(0.,10.,0.));
+#5=CARTESIAN_POINT('',(4.,4.,0.));
+#6=CARTESIAN_POINT('',(4.,6.,0.));
+#7=CARTESIAN_POINT('',(6.,6.,0.));
+#8=CARTESIAN_POINT('',(6.,4.,0.));
+#9=POLY_LOOP('',(#1,#2,#3,#4));
+#10=POLY_LOOP('',(#5,#6,#7,#8));
+#11={outside}('',#9,.T.);
+#12={hole}('',#10,.T.);
+#13=DIRECTION('',(0.,0.,1.));
+#14=DIRECTION('',(1.,0.,0.));
+#15=AXIS2_PLACEMENT_3D('',#1,#13,#14);
+#16=PLANE('',#15);
+#17=ADVANCED_FACE('',({order}),#16,.{sense}.);
+#18=OPEN_SHELL('',(#17));
+#19=SHELL_BASED_SURFACE_MODEL('Plate',(#18));
+#20=SHAPE_REPRESENTATION('',(#19),$);
+{TAIL}"
+        );
+        let imp = step_import(&file).unwrap();
+        assert_eq!(imp.bodies.len(), 1, "{:?}", imp.warnings);
+        let mesh = imp.bodies[0].body.tessellate(0.01).unwrap();
+        assert!((mesh.measure().area - 96.0).abs() < 1e-6, "{outside} {order} {sense}: {:?}", imp.warnings);
+        assert!(mesh.normals.iter().all(|n| n.z > 0.99));
+    }
+}
+
+#[test]
 fn explicit_outer_bound_keeps_shallow_cylinder_patch_trimmed() {
     for (sense, radius) in [(true, 3000.), (false, 3000.), (true, 188_980.), (false, 188_980.)] {
         let imp = step_import(&shallow_cylinder_patch_at_radius(sense, true, radius)).unwrap();
